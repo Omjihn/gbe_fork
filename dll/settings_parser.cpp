@@ -813,7 +813,7 @@ static CSteamID parse_user_steam_id(class Local_Storage *local_storage)
 {
     uint64_t osf_sid = osf_config_get_steam_id(Local_Storage::get_program_path().c_str());
     if (osf_sid != 0) {
-        CSteamID osf_user_id(osf_sid);
+        CSteamID osf_user_id(static_cast<uint64>(osf_sid));
         if (osf_user_id.IsValid()) {
             return osf_user_id;
         }
