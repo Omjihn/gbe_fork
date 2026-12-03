@@ -94,6 +94,7 @@ struct Connection {
     std::vector<CSteamID> ids{};
     uint32 appid{};
     std::chrono::high_resolution_clock::time_point last_received{};
+    bool wan_connected = false;
 };
 
 class Networking

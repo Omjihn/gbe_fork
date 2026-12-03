@@ -234,6 +234,7 @@ local common_emu_defines = { -- added to all filters, later defines will be appe
 -- include dirs
 ---------
 local common_include = {
+    '../../include',
     'dll',
     'proto_gen/' .. os_iden,
     'libs',
@@ -299,6 +300,8 @@ local arm_deps_overlay_include = {
 -- source & header files
 ---------
 local common_files = {
+    -- OpenSpaceFix WAN bridge
+    "../../src/osf_wan_bridge.cpp",
     -- dll/
     "dll/**",
     -- proto_gen/

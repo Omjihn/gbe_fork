@@ -18,6 +18,7 @@
 #include "dll/steam_client.h"
 #include "dll/settings_parser.h"
 #include "dll/dll.h"
+#include "gbe_network_bridge.hpp"
 
 
 // Returns true if the game window is the currently focused foreground window.
@@ -78,6 +79,7 @@ Steam_Client::Steam_Client()
         std::chrono::duration_cast<std::chrono::milliseconds>(max_stall_ms)
     );
     network = new Networking(settings_server->get_local_steam_id(), appid, settings_server->get_port(), &(settings_server->custom_broadcasts), settings_server->disable_networking);
+    osf_bridge_set_persona(settings_client->get_local_steam_id().ConvertToUint64(), settings_client->get_local_name());
 
     run_every_runcb = new RunEveryRunCB();
 
@@ -282,6 +284,7 @@ void Steam_Client::userLogIn()
 {
     callback_results_client->clear();
     network->addListenId(settings_client->get_local_steam_id());
+    osf_bridge_set_persona(settings_client->get_local_steam_id().ConvertToUint64(), settings_client->get_local_name());
     user_logged_in = true;
 }
 

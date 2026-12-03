@@ -17,6 +17,7 @@
 
 #include "dll/network.h"
 #include "dll/dll.h"
+#include "gbe_network_bridge.hpp"
 
 #define MAX_BROADCASTS 16
 static int number_broadcasts = -1;
@@ -838,11 +839,17 @@ Networking::Networking(CSteamID id, uint32 appid, uint16 port, std::set<IP_PORT>
     PRINT_DEBUG("ADDED ID %llu", (uint64)id.ConvertToUint64());
     ids.push_back(id);
 
+    if (!disable_sockets && osf_bridge_init(nullptr, id.ConvertToUint64(), this->appid)) {
+        enabled = true;
+    }
+
     reset_last_error();
 }
 
 Networking::~Networking()
 {
+    osf_bridge_shutdown();
+
     for (auto &c : connections) {
         kill_tcp_socket(c.tcp_socket_incoming);
         kill_tcp_socket(c.tcp_socket_outgoing);
@@ -899,6 +906,10 @@ void Networking::send_announce_broadcasts()
     }
     if (udp_port < DEFAULT_PORT || udp_port >= DEFAULT_PORT + NUM_QUERY_PORTS) {
         send_broadcasts(udp_socket, htons(udp_port), &buffer[0], static_cast<unsigned long>(size), &this->custom_broadcasts);
+    }
+
+    if (osf_bridge_is_enabled() && size > 0) {
+        osf_bridge_send_message(0, reinterpret_cast<const uint8_t*>(buffer.data()), size, 1);
     }
 
     last_broadcast = std::chrono::high_resolution_clock::now();
@@ -973,6 +984,117 @@ void Networking::Run()
         do_callbacks_message(&m);
     }
 
+    if (osf_bridge_is_enabled()) {
+        uint64_t ev_sid = 0;
+        uint32_t ev_appid = 0;
+        int32_t ev_online = 0;
+        while (osf_bridge_poll_peer_event(&ev_sid, &ev_appid, &ev_online) > 0) {
+            CSteamID peer_csid(static_cast<uint64>(ev_sid));
+            if (std::find(ids.begin(), ids.end(), peer_csid) != ids.end()) {
+                continue;
+            }
+            if (ev_online) {
+                uint32 target_appid = ev_appid ? ev_appid : this->appid;
+                Connection *wconn = find_connection(peer_csid, target_appid);
+                if (!wconn) {
+                    wconn = new_connection(peer_csid, target_appid);
+                }
+                if (wconn) {
+                    wconn->wan_connected = true;
+                    wconn->tcp_ip_port.ip = htonl(0x7F000001);
+                    wconn->tcp_ip_port.port = htons(DEFAULT_PORT);
+                    wconn->last_received = now;
+                    add_id_connection(wconn, peer_csid);
+                    if (!wconn->connected) {
+                        wconn->connected = true;
+                        for (auto &sid : wconn->ids) {
+                            run_callback_user(sid, true, wconn->appid);
+                        }
+                    }
+                    Common_Message pong = create_announce(false);
+                    size_t psize = pong.ByteSizeLong();
+                    std::vector<uint8_t> pbuf(psize);
+                    if (psize > 0 && pong.SerializeToArray(pbuf.data(), static_cast<int>(psize))) {
+                        osf_bridge_send_message(ev_sid, pbuf.data(), psize, 1);
+                    }
+                }
+            } else {
+                auto it = connections.begin();
+                while (it != connections.end()) {
+                    if (!it->wan_connected) {
+                        ++it;
+                        continue;
+                    }
+                    auto id_it = std::find(it->ids.begin(), it->ids.end(), peer_csid);
+                    if (id_it != it->ids.end()) {
+                        it->ids.erase(id_it);
+                        if (it->connected) {
+                            run_callback_user(peer_csid, false, it->appid);
+                        }
+                        if (it->ids.empty()) {
+                            it = connections.erase(it);
+                            continue;
+                        }
+                    }
+                    ++it;
+                }
+            }
+        }
+
+        size_t next_sz = 0;
+        while ((next_sz = osf_bridge_peek_message_size()) > 0) {
+            std::vector<uint8_t> wbuf(next_sz);
+            uint64_t src_sid_hint = 0;
+            int32_t got = osf_bridge_poll_message(wbuf.data(), wbuf.size(), &src_sid_hint);
+            if (got <= 0) break;
+
+            Common_Message wmsg;
+            if (wmsg.ParseFromArray(wbuf.data(), got) && wmsg.source_id()) {
+                CSteamID src_csid(static_cast<uint64>(wmsg.source_id()));
+                Connection *wconn = find_connection(src_csid, 0);
+                if (!wconn) {
+                    uint32 c_appid = wmsg.has_announce() ? wmsg.announce().appid() : this->appid;
+                    wconn = new_connection(src_csid, c_appid);
+                }
+                if (wconn) {
+                    wconn->wan_connected = true;
+                    wconn->tcp_ip_port.ip = htonl(0x7F000001);
+                    wconn->tcp_ip_port.port = htons(DEFAULT_PORT);
+                    wconn->last_received = now;
+                    if (!wconn->connected) {
+                        wconn->connected = true;
+                        for (auto &sid : wconn->ids) {
+                            run_callback_user(sid, true, wconn->appid);
+                        }
+                    }
+                }
+
+                if (wmsg.has_announce()) {
+                    if (wconn) {
+                        for (int i = 0; i < wmsg.announce().ids_size(); ++i) {
+                            add_id_connection(wconn, static_cast<uint64>(wmsg.announce().ids(i)));
+                        }
+                    }
+                    if (wmsg.announce().type() == Announce::PING) {
+                        Common_Message pong = create_announce(false);
+                        size_t psize = pong.ByteSizeLong();
+                        std::vector<uint8_t> pbuf(psize);
+                        if (psize > 0 && pong.SerializeToArray(pbuf.data(), static_cast<int>(psize))) {
+                            osf_bridge_send_message(wmsg.source_id(), pbuf.data(), psize, 1);
+                        }
+                    }
+                } else if (wmsg.has_low_level()) {
+                    IP_PORT fallback_ip{htonl(0x7F000001), htons(DEFAULT_PORT)};
+                    handle_low_level_udp(&wmsg, wconn ? wconn->tcp_ip_port : fallback_ip);
+                } else {
+                    wmsg.set_source_ip(0x7F000001);
+                    wmsg.set_source_port(DEFAULT_PORT);
+                    do_callbacks_message(&wmsg);
+                }
+            }
+        }
+    }
+
     struct sockaddr_storage addr;
 #if defined(STEAM_WIN32)
     int addrlen = sizeof(addr);
@@ -1045,6 +1167,9 @@ void Networking::Run()
 
     // PRINT_DEBUG("CONNECTIONS %zu", connections.size());
     for (auto &conn: connections) {
+        if (conn.wan_connected) {
+            continue;
+        }
         if (!is_tcp_socket_valid(conn.tcp_socket_outgoing)) {
             sock = static_cast<sock_t>(socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
             if (is_socket_valid(sock) && set_socket_nonblocking(sock)) {
@@ -1116,6 +1241,10 @@ void Networking::Run()
     {
         auto conn = std::begin(connections);
         while (conn != std::end(connections)) {
+            if (conn->wan_connected) {
+                ++conn;
+                continue;
+            }
             if (check_timedout(conn->last_received, USER_TIMEOUT + time_extra)) {
                 if (conn->connected) for (auto &steam_id : conn->ids) run_callback_user(steam_id, false, conn->appid);
                 kill_tcp_socket(conn->tcp_socket_outgoing);
@@ -1129,6 +1258,9 @@ void Networking::Run()
     }
 
     for (auto &conn: connections) {
+        if (conn.wan_connected) {
+            continue;
+        }
         if (!(conn.tcp_socket_incoming.received_data || conn.tcp_socket_outgoing.received_data)) {
             if (conn.connected) for (auto &steam_id : conn.ids) run_callback_user(steam_id, false, conn.appid);
             conn.connected = false;
@@ -1148,6 +1280,7 @@ void Networking::addListenId(CSteamID id)
 
     PRINT_DEBUG("ADDED ID %llu", (uint64)id.ConvertToUint64());
     ids.push_back(id);
+    osf_bridge_add_local_id(id.ConvertToUint64());
     send_announce_broadcasts();
     return;
 }
@@ -1217,7 +1350,21 @@ bool Networking::sendTo(Common_Message *msg, bool reliable, Connection *conn)
         conn = find_connection(dest_id, this->appid);
     }
 
+    if (!ret && osf_bridge_is_enabled() &&
+        ((conn && conn->wan_connected) || (!conn && osf_bridge_has_peer(dest_id.ConvertToUint64())))) {
+        std::vector<uint8_t> wbuf(size);
+        if (size > 0 && msg->SerializeToArray(wbuf.data(), static_cast<int>(size))) {
+            if (osf_bridge_send_message(dest_id.ConvertToUint64(), wbuf.data(), size, reliable ? 1 : 0) == 1) {
+                ret = true;
+            }
+        }
+    }
+
     if (!ret && conn) {
+        if (conn->wan_connected) {
+            reset_last_error();
+            return ret;
+        }
         if (reliable || !conn->udp_pinged) {
             if (conn->tcp_socket_incoming.received_data) {
                 send_buffer_tcp(conn->tcp_socket_incoming, msg);

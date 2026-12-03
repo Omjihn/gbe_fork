@@ -23,6 +23,7 @@
 #include "dll/settings_parser.h"
 #include "dll/settings_parser_ufs.h"
 #include "dll/base64.h"
+#include "gbe_network_bridge.hpp"
 
 
 constexpr const static char config_ini_app[]     = "configs.app.ini";
@@ -742,6 +743,12 @@ static uint32 parse_steam_app_id(const std::string &program_path)
         } catch (...) {}
     }
 
+    // try openspacefix.ini / OSF_APP_ID
+    uint32_t osf_appid = osf_config_get_app_id(program_path.c_str());
+    if (osf_appid != 0) {
+        appid = osf_appid;
+    }
+
     PRINT_DEBUG("final appid = %u", appid);
     return appid;
 }
@@ -784,6 +791,10 @@ static uint16 parse_listen_port(class Local_Storage *local_storage)
 // user::general::account_name
 static std::string parse_account_name(class Local_Storage *local_storage)
 {
+    char osf_name[256] = {};
+    if (osf_config_get_player_name(Local_Storage::get_program_path().c_str(), osf_name, sizeof(osf_name)) > 0) {
+        return std::string(osf_name);
+    }
     auto name = ini.GetValue("user::general", "account_name");
     if (!name || !name[0]) {
         name = DEFAULT_NAME;
@@ -800,6 +811,13 @@ static std::string parse_account_name(class Local_Storage *local_storage)
 // user::general::account_steamid
 static CSteamID parse_user_steam_id(class Local_Storage *local_storage)
 {
+    uint64_t osf_sid = osf_config_get_steam_id(Local_Storage::get_program_path().c_str());
+    if (osf_sid != 0) {
+        CSteamID osf_user_id(osf_sid);
+        if (osf_user_id.IsValid()) {
+            return osf_user_id;
+        }
+    }
     char array_steam_id[32] = {};
     CSteamID user_id((uint64)std::atoll(ini.GetValue("user::general", "account_steamid", "0")));
     if (!user_id.IsValid()) {
