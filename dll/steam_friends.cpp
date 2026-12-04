@@ -1460,6 +1460,41 @@ void Steam_Friends::RunCallbacks()
         modified = false;
         last_sent_friends = std::chrono::high_resolution_clock::now();
     }
+
+    if (settings->overlayAutoSendInvitesCount() > 0 || settings->auto_send_any_overlay_invites) {
+        static std::map<uint64, uint64> auto_invited_lobbies;
+        static std::map<uint64, std::string> auto_invited_connects;
+        CSteamID cur_lobby = settings->get_lobby();
+        if (cur_lobby.IsValid()) {
+            uint64 cur_lobby_u64 = cur_lobby.ConvertToUint64();
+            for (auto &fr : friends) {
+                uint64 fid = (uint64)fr.id();
+                if (settings->hasOverlayAutoSendToFriend(fid) && is_appid_compatible(&fr) && fr.lobby_id() != cur_lobby_u64) {
+                    auto it = auto_invited_lobbies.find(fid);
+                    if (it == auto_invited_lobbies.end() || it->second != cur_lobby_u64) {
+                        get_steam_client()->steam_matchmaking->InviteUserToLobby(cur_lobby, fid);
+                        auto_invited_lobbies[fid] = cur_lobby_u64;
+                        PRINT_DEBUG("auto-sent lobby invitation to friend %llu for lobby %llu", fid, cur_lobby_u64);
+                    }
+                }
+            }
+        } else {
+            std::string connect_str = get_friend_rich_presence_silent(settings->get_local_steam_id(), "connect");
+            if (!connect_str.empty()) {
+                for (auto &fr : friends) {
+                    uint64 fid = (uint64)fr.id();
+                    if (settings->hasOverlayAutoSendToFriend(fid) && is_appid_compatible(&fr)) {
+                        auto it = auto_invited_connects.find(fid);
+                        if (it == auto_invited_connects.end() || it->second != connect_str) {
+                            InviteUserToGame(fid, connect_str.c_str());
+                            auto_invited_connects[fid] = connect_str;
+                            PRINT_DEBUG("auto-sent game invitation to friend %llu", fid);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 void Steam_Friends::Callback(Common_Message *msg)
