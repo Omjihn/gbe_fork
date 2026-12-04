@@ -1528,6 +1528,12 @@ static void parse_auto_send_invite(class Settings *settings_client, class Settin
             settings_server->autoSendAnyOverlayInvites(false);
         }
     }
+
+    if (osf_config_get_auto_send_invites(Local_Storage::get_program_path().c_str()) != 0) {
+        PRINT_DEBUG("Auto sending invites via openspacefix.ini");
+        settings_client->autoSendAnyOverlayInvites(true);
+        settings_server->autoSendAnyOverlayInvites(true);
+    }
 }
 
 // branches.json
