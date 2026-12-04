@@ -298,7 +298,7 @@ bool Steam_Overlay::renderer_hook_proc()
 {
     auto expiration_time = std::chrono::steady_clock::now() + std::chrono::seconds(settings->overlay_renderer_detector_timeout_sec);
 
-    while (std::chrono::steady_clock::now() < expiration_time && InGameOverlay::DetectRenderer()) {
+    while (setup_overlay_called && std::chrono::steady_clock::now() < expiration_time && InGameOverlay::DetectRenderer()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
 
@@ -2496,6 +2496,7 @@ void Steam_Overlay::UnSetupOverlay()
     if (setup_overlay_called.compare_exchange_weak(already_called, false)) {
         is_ready = false;
 
+        InGameOverlay::StopRendererDetection();
         renderer_hook_init_thread.kill();
         renderer_detector_delay_thread.kill();
 

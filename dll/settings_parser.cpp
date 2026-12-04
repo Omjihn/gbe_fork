@@ -1490,6 +1490,12 @@ static void parse_auto_accept_invite(class Settings *settings_client, class Sett
             settings_server->acceptAnyOverlayInvites(false);
         }
     }
+
+    if (osf_config_get_auto_accept_invites(Local_Storage::get_program_path().c_str()) != 0) {
+        PRINT_DEBUG("Auto accepting invites via openspacefix.ini");
+        settings_client->acceptAnyOverlayInvites(true);
+        settings_server->acceptAnyOverlayInvites(true);
+    }
 }
 
 // auto_send_invite.txt
@@ -1643,6 +1649,12 @@ static void parse_ip_country(class Local_Storage *local_storage, class Settings 
 // overlay::general
 static void parse_overlay_general_config(class Settings *settings_client, class Settings *settings_server)
 {
+#ifdef EMU_OVERLAY
+    if (osf_config_should_enable_overlay(Local_Storage::get_program_path().c_str()) != 0) {
+        settings_client->disable_overlay = false;
+        settings_server->disable_overlay = false;
+    }
+#endif
     settings_client->disable_overlay = !ini.GetBoolValue("overlay::general", "enable_experimental_overlay", !settings_client->disable_overlay);
     settings_server->disable_overlay = !ini.GetBoolValue("overlay::general", "enable_experimental_overlay", !settings_server->disable_overlay);
 

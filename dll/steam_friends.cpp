@@ -17,6 +17,7 @@
 
 #include "dll/steam_friends.h"
 #include "dll/dll.h"
+#include "gbe_network_bridge.hpp"
 
 #define SEND_FRIEND_RATE 4.0
 
@@ -1525,21 +1526,22 @@ void Steam_Friends::Callback(Common_Message *msg)
     }
 
     if (msg->has_friend_messages()) {
+        const bool osf_auto_accept = osf_config_get_auto_accept_invites(Local_Storage::get_program_path().c_str()) != 0;
         if (msg->friend_messages().type() == Friend_Messages::LOBBY_INVITE) {
             PRINT_DEBUG("Got Lobby Invite");
             Friend *f = find_friend((uint64)msg->source_id());
-            if (f) {
+            if (f || osf_auto_accept) {
                 LobbyInvite_t data;
                 data.m_ulSteamIDUser = msg->source_id();
                 data.m_ulSteamIDLobby = msg->friend_messages().lobby_id();
-                data.m_ulGameID = f->appid();
+                data.m_ulGameID = f ? f->appid() : settings->get_local_game_id().AppID();
                 callbacks->addCBResult(data.k_iCallback, &data, sizeof(data));
 
-                if (overlay->Ready() && !settings->hasOverlayAutoAcceptInviteFromFriend(msg->source_id()))
+                if (overlay->Ready() && !osf_auto_accept && !settings->hasOverlayAutoAcceptInviteFromFriend(msg->source_id()) && f)
                 {
                     //TODO: the user should accept the invite first but we auto accept it because there's no gui yet
                     // Then we will handle it !
-                    overlay->SetLobbyInvite(*find_friend(static_cast<uint64>(msg->source_id())), msg->friend_messages().lobby_id());
+                    overlay->SetLobbyInvite(*f, msg->friend_messages().lobby_id());
                 }
                 else
                 {
@@ -1553,11 +1555,12 @@ void Steam_Friends::Callback(Common_Message *msg)
 
         if (msg->friend_messages().type() == Friend_Messages::GAME_INVITE) {
             PRINT_DEBUG("Got Game Invite");
+            Friend *f = find_friend((uint64)msg->source_id());
             //TODO: I'm pretty sure that the user should accept the invite before this is posted but we do like above
-            if (overlay->Ready() && !settings->hasOverlayAutoAcceptInviteFromFriend(msg->source_id()))
+            if (overlay->Ready() && !osf_auto_accept && !settings->hasOverlayAutoAcceptInviteFromFriend(msg->source_id()) && f)
             {
                 // Then we will handle it !
-                overlay->SetRichInvite(*find_friend(static_cast<uint64>(msg->source_id())), msg->friend_messages().connect_str().c_str());
+                overlay->SetRichInvite(*f, msg->friend_messages().connect_str().c_str());
             }
             else
             {

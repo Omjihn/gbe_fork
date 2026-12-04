@@ -901,15 +901,17 @@ void Networking::send_announce_broadcasts()
     size_t size = msg.ByteSizeLong(); 
     std::vector<char> buffer(size);
     msg.SerializeToArray(&buffer[0], static_cast<int>(size));
-    for (uint16 i = DEFAULT_PORT; i < DEFAULT_PORT + NUM_QUERY_PORTS; i++) {
-        send_broadcasts(udp_socket, htons(i), &buffer[0], static_cast<unsigned long>(size), &this->custom_broadcasts);
-    }
-    if (udp_port < DEFAULT_PORT || udp_port >= DEFAULT_PORT + NUM_QUERY_PORTS) {
-        send_broadcasts(udp_socket, htons(udp_port), &buffer[0], static_cast<unsigned long>(size), &this->custom_broadcasts);
-    }
-
-    if (osf_bridge_is_enabled() && size > 0) {
-        osf_bridge_send_message(0, reinterpret_cast<const uint8_t*>(buffer.data()), size, 1);
+    if (osf_bridge_is_enabled()) {
+        if (size > 0) {
+            osf_bridge_send_message(0, reinterpret_cast<const uint8_t*>(buffer.data()), size, 1);
+        }
+    } else {
+        for (uint16 i = DEFAULT_PORT; i < DEFAULT_PORT + NUM_QUERY_PORTS; i++) {
+            send_broadcasts(udp_socket, htons(i), &buffer[0], static_cast<unsigned long>(size), &this->custom_broadcasts);
+        }
+        if (udp_port < DEFAULT_PORT || udp_port >= DEFAULT_PORT + NUM_QUERY_PORTS) {
+            send_broadcasts(udp_socket, htons(udp_port), &buffer[0], static_cast<unsigned long>(size), &this->custom_broadcasts);
+        }
     }
 
     last_broadcast = std::chrono::high_resolution_clock::now();
@@ -962,7 +964,9 @@ void Networking::Run()
         if (msg.ParseFromArray(data, len)) {
             if (msg.source_id()) {
                 if (msg.has_announce()) {
-                    handle_announce(&msg, ip_port);
+                    if (!osf_bridge_is_enabled()) {
+                        handle_announce(&msg, ip_port);
+                    }
                 } else if (msg.has_low_level()) {
                     handle_low_level_udp(&msg, ip_port);
                 } else {
@@ -984,7 +988,28 @@ void Networking::Run()
         do_callbacks_message(&m);
     }
 
-    if (osf_bridge_is_enabled()) {
+    if (osf_bridge_consume_room_changed()) {
+        if (osf_bridge_is_enabled()) {
+            auto it = connections.begin();
+            while (it != connections.end()) {
+                if (!it->wan_connected) {
+                    if (it->connected) {
+                        for (auto &sid : it->ids) {
+                            run_callback_user(sid, false, it->appid);
+                        }
+                    }
+                    kill_tcp_socket(it->tcp_socket_outgoing);
+                    kill_tcp_socket(it->tcp_socket_incoming);
+                    it = connections.erase(it);
+                    continue;
+                }
+                ++it;
+            }
+            send_announce_broadcasts();
+        }
+    }
+
+    {
         uint64_t ev_sid = 0;
         uint32_t ev_appid = 0;
         int32_t ev_online = 0;
@@ -1040,7 +1065,9 @@ void Networking::Run()
                 }
             }
         }
+    }
 
+    if (osf_bridge_is_enabled()) {
         size_t next_sz = 0;
         while ((next_sz = osf_bridge_peek_message_size()) > 0) {
             std::vector<uint8_t> wbuf(next_sz);
