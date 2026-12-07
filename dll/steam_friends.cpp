@@ -1050,6 +1050,7 @@ bool Steam_Friends::SetRichPresence( const char *pchKey, const char *pchValue )
             resend_friend_data();
         }
     }
+    osf_bridge_set_rich_presence(pchKey, pchValue);
 
     return true;
 }
@@ -1060,6 +1061,7 @@ void Steam_Friends::ClearRichPresence()
     std::lock_guard<std::recursive_mutex> lock(global_mutex);
     us.mutable_rich_presence()->clear();
     resend_friend_data();
+    osf_bridge_set_rich_presence(nullptr, nullptr);
     
 }
 
