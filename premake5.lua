@@ -228,7 +228,7 @@ end
 -- common defines
 ---------
 local common_emu_defines = { -- added to all filters, later defines will be appended
-    "UTF_CPP_CPLUSPLUS=201703L", "CURL_STATICLIB", "CONTROLLER_SUPPORT", "EMU_BUILD_STRING=" .. _OPTIONS["emubuild"],
+    "UTF_CPP_CPLUSPLUS=201703L", "CURL_STATICLIB", "CONTROLLER_SUPPORT", "OSF_HAS_MBEDTLS=1", "EMU_BUILD_STRING=" .. _OPTIONS["emubuild"],
 }
 
 -- include dirs
@@ -461,6 +461,7 @@ local common_link_win = {
     "Wldap32"  .. static_postfix,
     "Winmm"    .. static_postfix,
     "Bcrypt"   .. static_postfix,
+    "Crypt32"  .. static_postfix,
     "Dbghelp"  .. static_postfix,
     "ntdll"    .. static_postfix,
     -- gamepad
@@ -657,12 +658,12 @@ filter {} -- reset the filter and remove all active keywords
 -- Visual Studio common compiler/linker options
 filter { "action:vs*", }
     buildoptions  {
-        "/permissive-", "/DYNAMICBASE", "/bigobj",
+        "/permissive-", "/bigobj",
         "/utf-8", "/Zc:char8_t-", "/EHsc", "/GL-"
     }
     linkoptions  {
         -- source of emittoolversioninfo: https://developercommunity.visualstudio.com/t/add-linker-option-to-strip-rich-stamp-from-exe-hea/740443
-        "/NOLOGO", "/emittoolversioninfo:no"
+        "/NOLOGO", "/DYNAMICBASE", "/emittoolversioninfo:no"
     }
 -- GNU make common compiler/linker options
 filter { "action:gmake*", }

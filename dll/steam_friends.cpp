@@ -1464,6 +1464,7 @@ void Steam_Friends::RunCallbacks()
     }
 
     if (settings->overlayAutoSendInvitesCount() > 0 || settings->auto_send_any_overlay_invites) {
+        static constexpr size_t kMaxAutoInviteCache = 256;
         static std::map<uint64, uint64> auto_invited_lobbies;
         static std::map<uint64, std::string> auto_invited_connects;
         CSteamID cur_lobby = settings->get_lobby();
@@ -1475,6 +1476,9 @@ void Steam_Friends::RunCallbacks()
                     auto it = auto_invited_lobbies.find(fid);
                     if (it == auto_invited_lobbies.end() || it->second != cur_lobby_u64) {
                         get_steam_client()->steam_matchmaking->InviteUserToLobby(cur_lobby, fid);
+                        if (it == auto_invited_lobbies.end() && auto_invited_lobbies.size() >= kMaxAutoInviteCache) {
+                            auto_invited_lobbies.erase(auto_invited_lobbies.begin());
+                        }
                         auto_invited_lobbies[fid] = cur_lobby_u64;
                         PRINT_DEBUG("auto-sent lobby invitation to friend %llu for lobby %llu", fid, cur_lobby_u64);
                     }
@@ -1489,6 +1493,9 @@ void Steam_Friends::RunCallbacks()
                         auto it = auto_invited_connects.find(fid);
                         if (it == auto_invited_connects.end() || it->second != connect_str) {
                             InviteUserToGame(fid, connect_str.c_str());
+                            if (it == auto_invited_connects.end() && auto_invited_connects.size() >= kMaxAutoInviteCache) {
+                                auto_invited_connects.erase(auto_invited_connects.begin());
+                            }
                             auto_invited_connects[fid] = connect_str;
                             PRINT_DEBUG("auto-sent game invitation to friend %llu", fid);
                         }
@@ -1564,27 +1571,27 @@ void Steam_Friends::Callback(Common_Message *msg)
 
     if (msg->has_friend_messages()) {
         const bool osf_auto_accept = osf_config_get_auto_accept_invites(Local_Storage::get_program_path().c_str()) != 0;
+        const uint64 sender_id = (uint64)msg->source_id();
+        const bool sender_trusted = !osf_bridge_is_enabled() || osf_bridge_is_peer_authenticated(sender_id) != 0;
         if (msg->friend_messages().type() == Friend_Messages::LOBBY_INVITE) {
             PRINT_DEBUG("Got Lobby Invite");
-            Friend *f = find_friend((uint64)msg->source_id());
-            if (f || osf_auto_accept) {
+            Friend *f = find_friend(sender_id);
+            if (f && sender_trusted) {
                 LobbyInvite_t data;
                 data.m_ulSteamIDUser = msg->source_id();
                 data.m_ulSteamIDLobby = msg->friend_messages().lobby_id();
-                data.m_ulGameID = f ? f->appid() : settings->get_local_game_id().AppID();
+                data.m_ulGameID = f->appid();
                 callbacks->addCBResult(data.k_iCallback, &data, sizeof(data));
 
-                if (overlay->Ready() && !osf_auto_accept && !settings->hasOverlayAutoAcceptInviteFromFriend(msg->source_id()) && f)
+                if (overlay->Ready() && !osf_auto_accept && !settings->hasOverlayAutoAcceptInviteFromFriend(msg->source_id()))
                 {
-                    //TODO: the user should accept the invite first but we auto accept it because there's no gui yet
-                    // Then we will handle it !
                     overlay->SetLobbyInvite(*f, msg->friend_messages().lobby_id());
                 }
                 else
                 {
                     GameLobbyJoinRequested_t data;
                     data.m_steamIDLobby = CSteamID((uint64)msg->friend_messages().lobby_id());
-                    data.m_steamIDFriend = CSteamID((uint64)msg->source_id());
+                    data.m_steamIDFriend = CSteamID(sender_id);
                     callbacks->addCBResult(data.k_iCallback, &data, sizeof(data));
                 }
             }
@@ -1592,20 +1599,20 @@ void Steam_Friends::Callback(Common_Message *msg)
 
         if (msg->friend_messages().type() == Friend_Messages::GAME_INVITE) {
             PRINT_DEBUG("Got Game Invite");
-            Friend *f = find_friend((uint64)msg->source_id());
-            //TODO: I'm pretty sure that the user should accept the invite before this is posted but we do like above
-            if (overlay->Ready() && !osf_auto_accept && !settings->hasOverlayAutoAcceptInviteFromFriend(msg->source_id()) && f)
-            {
-                // Then we will handle it !
-                overlay->SetRichInvite(*f, msg->friend_messages().connect_str().c_str());
-            }
-            else
-            {
-                std::string const& connect_str = msg->friend_messages().connect_str();
-                GameRichPresenceJoinRequested_t data = {};
-                data.m_steamIDFriend = CSteamID((uint64)msg->source_id());
-                strncpy(data.m_rgchConnect, connect_str.c_str(), k_cchMaxRichPresenceValueLength - 1);
-                callbacks->addCBResult(data.k_iCallback, &data, sizeof(data));
+            Friend *f = find_friend(sender_id);
+            if (f && sender_trusted) {
+                if (overlay->Ready() && !osf_auto_accept && !settings->hasOverlayAutoAcceptInviteFromFriend(msg->source_id()))
+                {
+                    overlay->SetRichInvite(*f, msg->friend_messages().connect_str().c_str());
+                }
+                else
+                {
+                    std::string const& connect_str = msg->friend_messages().connect_str();
+                    GameRichPresenceJoinRequested_t data = {};
+                    data.m_steamIDFriend = CSteamID(sender_id);
+                    strncpy(data.m_rgchConnect, connect_str.c_str(), k_cchMaxRichPresenceValueLength - 1);
+                    callbacks->addCBResult(data.k_iCallback, &data, sizeof(data));
+                }
             }
         }
     }

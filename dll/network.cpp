@@ -341,7 +341,7 @@ static void buffers_set(sock_t sock)
     setsockopt(sock, SOL_SOCKET, SO_SNDBUF, (char *)&n, sizeof(n));
 }
 
-static bool bind_socket(sock_t sock, uint16 port)
+static bool bind_socket(sock_t sock, uint16 port, bool loopback_only = false)
 {
     struct sockaddr_storage addr = {};
     struct sockaddr_in *addr4 = (struct sockaddr_in *)&addr;
@@ -352,7 +352,7 @@ static bool bind_socket(sock_t sock, uint16 port)
  #endif 
     addr4->sin_family = AF_INET;
     addr4->sin_port = htons(port);
-    addr4->sin_addr.s_addr = 0;
+    addr4->sin_addr.s_addr = loopback_only ? htonl(INADDR_LOOPBACK) : 0;
 
     return !bind(sock, (struct sockaddr *)&addr, addrsize);
 }
@@ -763,17 +763,21 @@ Networking::Networking(CSteamID id, uint32 appid, uint16 port, std::set<IP_PORT>
     }
 
     run_at_startup();
+    const bool bridge_active = osf_bridge_init(nullptr, id.ConvertToUint64(), this->appid) != 0;
+    const bool wan_no_lan = bridge_active &&
+        osf_config_allow_lan_fallback(Local_Storage::get_program_path().c_str()) == 0;
+
     sock_t sock = static_cast<sock_t>(socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP));
     PRINT_DEBUG("UDP socket: %u", sock);
     if (is_socket_valid(sock) && set_socket_nonblocking(sock)) {
-        int broadcast = 1;
+        int broadcast = wan_no_lan ? 0 : 1;
         setsockopt(sock, SOL_SOCKET, SO_BROADCAST, (char *)&broadcast, sizeof(broadcast));
         //socket_reuseaddr(sock);
 
         buffers_set(sock);
         for (unsigned i = 0; i < 1000; ++i) {
             udp_port = port + i;
-            if (bind_socket(sock, udp_port)) {
+            if (bind_socket(sock, udp_port, wan_no_lan)) {
                 PRINT_DEBUG("UDP successful");
                 udp_socket = sock;
                 break;
@@ -800,7 +804,7 @@ Networking::Networking(CSteamID id, uint32 appid, uint16 port, std::set<IP_PORT>
 
         for (unsigned i = 0; i < 1000; ++i) {
             tcp_port = port + i;
-            if (bind_socket(sock, tcp_port)) {
+            if (bind_socket(sock, tcp_port, wan_no_lan)) {
                 if ((listen(sock, NUM_TCP_WAITING) == 0)) {
                     PRINT_DEBUG("TCP successful");
                     tcp_socket = sock;
@@ -839,7 +843,7 @@ Networking::Networking(CSteamID id, uint32 appid, uint16 port, std::set<IP_PORT>
     PRINT_DEBUG("ADDED ID %llu", (uint64)id.ConvertToUint64());
     ids.push_back(id);
 
-    if (!disable_sockets && osf_bridge_init(nullptr, id.ConvertToUint64(), this->appid)) {
+    if (bridge_active) {
         enabled = true;
     }
 
@@ -956,8 +960,14 @@ void Networking::Run()
         }
     }
 
+    const bool wan_no_lan = osf_bridge_is_enabled() != 0 &&
+        osf_config_allow_lan_fallback(Local_Storage::get_program_path().c_str()) == 0;
+
     // PRINT_DEBUG("RECV UDP");
     while((len = receive_packet(udp_socket, &ip_port, data, sizeof(data))) >= 0) {
+        if (wan_no_lan && ip_port.ip != htonl(INADDR_LOOPBACK)) {
+            continue;
+        }
         PRINT_DEBUG("recv UDP %i %hhu.%hhu.%hhu.%hhu:%hu", len,
             ((unsigned char *)&ip_port.ip)[0], ((unsigned char *)&ip_port.ip)[1], ((unsigned char *)&ip_port.ip)[2], ((unsigned char *)&ip_port.ip)[3], htons(ip_port.port));
         Common_Message msg;
@@ -1068,8 +1078,15 @@ void Networking::Run()
     }
 
     if (osf_bridge_is_enabled()) {
+        static constexpr size_t kMaxWanMessageSize = 2 * 1024 * 1024;
         size_t next_sz = 0;
         while ((next_sz = osf_bridge_peek_message_size()) > 0) {
+            if (next_sz > kMaxWanMessageSize) {
+                uint8_t dummy = 0;
+                uint64_t drop_sid = 0;
+                (void)osf_bridge_poll_message(&dummy, 0, &drop_sid);
+                break;
+            }
             std::vector<uint8_t> wbuf(next_sz);
             uint64_t src_sid_hint = 0;
             int32_t got = osf_bridge_poll_message(wbuf.data(), wbuf.size(), &src_sid_hint);
@@ -1077,7 +1094,12 @@ void Networking::Run()
 
             Common_Message wmsg;
             if (wmsg.ParseFromArray(wbuf.data(), got) && wmsg.source_id()) {
-                CSteamID src_csid(static_cast<uint64>(wmsg.source_id()));
+                const uint64_t claimed_src = static_cast<uint64_t>(wmsg.source_id());
+                if (src_sid_hint == 0 || claimed_src != src_sid_hint ||
+                    osf_bridge_is_peer_authenticated(src_sid_hint) == 0) {
+                    continue;
+                }
+                CSteamID src_csid(claimed_src);
                 Connection *wconn = find_connection(src_csid, 0);
                 if (!wconn) {
                     uint32 c_appid = wmsg.has_announce() ? wmsg.announce().appid() : this->appid;
@@ -1099,7 +1121,10 @@ void Networking::Run()
                 if (wmsg.has_announce()) {
                     if (wconn) {
                         for (int i = 0; i < wmsg.announce().ids_size(); ++i) {
-                            add_id_connection(wconn, static_cast<uint64>(wmsg.announce().ids(i)));
+                            uint64_t cid = static_cast<uint64_t>(wmsg.announce().ids(i));
+                            if (cid == src_sid_hint || osf_bridge_is_peer_authenticated(cid) != 0) {
+                                add_id_connection(wconn, static_cast<uint64>(cid));
+                            }
                         }
                     }
                     if (wmsg.announce().type() == Announce::PING) {
@@ -1141,6 +1166,10 @@ void Networking::Run()
         struct sockaddr_in *addr_in = (struct sockaddr_in *)&addr;
         ip_port.ip = addr_in->sin_addr.s_addr;
         ip_port.port = addr_in->sin_port;
+        if (wan_no_lan && ip_port.ip != htonl(INADDR_LOOPBACK)) {
+            kill_socket(sock);
+            continue;
+        }
         struct TCP_Socket socket;
         if (set_socket_nonblocking(sock)) {
             PRINT_DEBUG("SET NONBLOCK");
