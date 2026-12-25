@@ -20,6 +20,7 @@
 
 #include "base.h"
 #include "overlay/steam_overlay.h"
+#include "osf_auto_invite_scheduler.hpp"
 
 struct Avatar_Numbers {
     int smallest{};
@@ -65,6 +66,7 @@ public ISteamFriends
     std::chrono::high_resolution_clock::time_point last_sent_friends{};
     std::map<std::string, std::string> reg{};
     std::string reg_nullptr{};
+    osf::AutoInviteScheduler auto_invite_scheduler_{};
 
     Friend *find_friend(CSteamID id);
 

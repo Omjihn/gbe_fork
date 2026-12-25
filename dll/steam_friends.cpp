@@ -21,6 +21,23 @@
 
 #define SEND_FRIEND_RATE 4.0
 
+static uint64_t osf_steady_now_ms()
+{
+    using namespace std::chrono;
+    return static_cast<uint64_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+}
+
+static osf::AutoInviteTiming osf_read_invite_timing()
+{
+    const std::string pdir = Local_Storage::get_program_path();
+    osf::AutoInviteTiming timing;
+    timing.delay_ms = osf_config_get_auto_invite_delay_ms(pdir.c_str());
+    timing.retry_cooldown_ms = osf_config_get_auto_invite_retry_cooldown_ms(pdir.c_str());
+    timing.max_retries = osf_config_get_auto_invite_max_retries(pdir.c_str());
+    timing.clamp();
+    return timing;
+}
+
 
 Friend* Steam_Friends::find_friend(CSteamID id)
 {
@@ -1463,46 +1480,69 @@ void Steam_Friends::RunCallbacks()
         last_sent_friends = std::chrono::high_resolution_clock::now();
     }
 
-    if (settings->overlayAutoSendInvitesCount() > 0 || settings->auto_send_any_overlay_invites) {
-        static constexpr size_t kMaxAutoInviteCache = 256;
-        static std::map<uint64, uint64> auto_invited_lobbies;
-        static std::map<uint64, std::string> auto_invited_connects;
-        CSteamID cur_lobby = settings->get_lobby();
+    const uint64_t now_ms = osf_steady_now_ms();
+    const osf::AutoInviteTiming invite_timing = osf_read_invite_timing();
+    CSteamID cur_lobby = settings->get_lobby();
+    const uint64 cur_lobby_u64 = cur_lobby.IsValid() ? cur_lobby.ConvertToUint64() : 0;
+
+    // Flush any delayed guest auto-accept invites that are now due.
+    auto due_accepts = auto_invite_scheduler_.poll_due_accepts(
+        now_ms,
+        cur_lobby_u64,
+        invite_timing,
+        [this](uint64_t sid) { return find_friend(CSteamID(sid)) != NULL; }
+    );
+    for (const auto& pending : due_accepts) {
+        if (pending.is_lobby) {
+            GameLobbyJoinRequested_t data;
+            data.m_steamIDLobby = CSteamID(pending.lobby_id);
+            data.m_steamIDFriend = CSteamID(pending.sender_id);
+            callbacks->addCBResult(data.k_iCallback, &data, sizeof(data));
+        } else {
+            GameRichPresenceJoinRequested_t data = {};
+            data.m_steamIDFriend = CSteamID(pending.sender_id);
+            strncpy(data.m_rgchConnect, pending.connect_str.c_str(), k_cchMaxRichPresenceValueLength - 1);
+            callbacks->addCBResult(data.k_iCallback, &data, sizeof(data));
+        }
+    }
+
+    const bool osf_auto_send = osf_config_get_auto_send_invites(Local_Storage::get_program_path().c_str()) != 0;
+    if (osf_auto_send || settings->overlayAutoSendInvitesCount() > 0 || settings->auto_send_any_overlay_invites) {
         if (cur_lobby.IsValid()) {
-            uint64 cur_lobby_u64 = cur_lobby.ConvertToUint64();
+            auto_invite_scheduler_.observe_host_connect(now_ms, "");
+            auto_invite_scheduler_.observe_host_lobby(now_ms, cur_lobby_u64);
             for (auto &fr : friends) {
                 uint64 fid = (uint64)fr.id();
-                if (settings->hasOverlayAutoSendToFriend(fid) && is_appid_compatible(&fr) && fr.lobby_id() != cur_lobby_u64) {
-                    auto it = auto_invited_lobbies.find(fid);
-                    if (it == auto_invited_lobbies.end() || it->second != cur_lobby_u64) {
+                if ((osf_auto_send || settings->hasOverlayAutoSendToFriend(fid)) && is_appid_compatible(&fr)) {
+                    if (auto_invite_scheduler_.should_send_lobby_invite(
+                            now_ms, cur_lobby_u64, fid, (uint64)fr.lobby_id(), invite_timing)) {
                         get_steam_client()->steam_matchmaking->InviteUserToLobby(cur_lobby, fid);
-                        if (it == auto_invited_lobbies.end() && auto_invited_lobbies.size() >= kMaxAutoInviteCache) {
-                            auto_invited_lobbies.erase(auto_invited_lobbies.begin());
-                        }
-                        auto_invited_lobbies[fid] = cur_lobby_u64;
                         PRINT_DEBUG("auto-sent lobby invitation to friend %llu for lobby %llu", fid, cur_lobby_u64);
                     }
                 }
             }
         } else {
+            auto_invite_scheduler_.observe_host_lobby(now_ms, 0);
             std::string connect_str = get_friend_rich_presence_silent(settings->get_local_steam_id(), "connect");
             if (!connect_str.empty()) {
+                auto_invite_scheduler_.observe_host_connect(now_ms, connect_str);
                 for (auto &fr : friends) {
                     uint64 fid = (uint64)fr.id();
-                    if (settings->hasOverlayAutoSendToFriend(fid) && is_appid_compatible(&fr)) {
-                        auto it = auto_invited_connects.find(fid);
-                        if (it == auto_invited_connects.end() || it->second != connect_str) {
+                    if ((osf_auto_send || settings->hasOverlayAutoSendToFriend(fid)) && is_appid_compatible(&fr)) {
+                        if (auto_invite_scheduler_.should_send_connect_invite(
+                                now_ms, connect_str, fid, invite_timing)) {
                             InviteUserToGame(fid, connect_str.c_str());
-                            if (it == auto_invited_connects.end() && auto_invited_connects.size() >= kMaxAutoInviteCache) {
-                                auto_invited_connects.erase(auto_invited_connects.begin());
-                            }
-                            auto_invited_connects[fid] = connect_str;
                             PRINT_DEBUG("auto-sent game invitation to friend %llu", fid);
                         }
                     }
                 }
+            } else {
+                auto_invite_scheduler_.observe_host_connect(now_ms, "");
             }
         }
+    } else {
+        auto_invite_scheduler_.observe_host_lobby(now_ms, 0);
+        auto_invite_scheduler_.observe_host_connect(now_ms, "");
     }
 }
 
@@ -1512,6 +1552,7 @@ void Steam_Friends::Callback(Common_Message *msg)
         if (msg->low_level().type() == Low_Level::DISCONNECT) {
             PRINT_DEBUG("Disconnect");
             uint64 id = msg->source_id();
+            auto_invite_scheduler_.on_friend_disconnected(id);
             auto f = std::find_if(friends.begin(), friends.end(), [&id](Friend const& item) { return item.id() == id; });
             if (friends.end() != f) {
                 persona_change((uint64)f->id(), k_EPersonaChangeStatus);
@@ -1589,10 +1630,16 @@ void Steam_Friends::Callback(Common_Message *msg)
                 }
                 else
                 {
-                    GameLobbyJoinRequested_t data;
-                    data.m_steamIDLobby = CSteamID((uint64)msg->friend_messages().lobby_id());
-                    data.m_steamIDFriend = CSteamID(sender_id);
-                    callbacks->addCBResult(data.k_iCallback, &data, sizeof(data));
+                    const uint64_t invite_lobby = (uint64_t)msg->friend_messages().lobby_id();
+                    const uint64_t local_lobby = settings->get_lobby().IsValid() ? settings->get_lobby().ConvertToUint64() : 0;
+                    auto action = auto_invite_scheduler_.on_incoming_lobby_invite(
+                        osf_steady_now_ms(), sender_id, invite_lobby, local_lobby, osf_read_invite_timing());
+                    if (action == osf::AcceptAction::DispatchNow) {
+                        GameLobbyJoinRequested_t data;
+                        data.m_steamIDLobby = CSteamID(invite_lobby);
+                        data.m_steamIDFriend = CSteamID(sender_id);
+                        callbacks->addCBResult(data.k_iCallback, &data, sizeof(data));
+                    }
                 }
             }
         }
@@ -1608,10 +1655,14 @@ void Steam_Friends::Callback(Common_Message *msg)
                 else
                 {
                     std::string const& connect_str = msg->friend_messages().connect_str();
-                    GameRichPresenceJoinRequested_t data = {};
-                    data.m_steamIDFriend = CSteamID(sender_id);
-                    strncpy(data.m_rgchConnect, connect_str.c_str(), k_cchMaxRichPresenceValueLength - 1);
-                    callbacks->addCBResult(data.k_iCallback, &data, sizeof(data));
+                    auto action = auto_invite_scheduler_.on_incoming_game_invite(
+                        osf_steady_now_ms(), sender_id, connect_str, osf_read_invite_timing());
+                    if (action == osf::AcceptAction::DispatchNow) {
+                        GameRichPresenceJoinRequested_t data = {};
+                        data.m_steamIDFriend = CSteamID(sender_id);
+                        strncpy(data.m_rgchConnect, connect_str.c_str(), k_cchMaxRichPresenceValueLength - 1);
+                        callbacks->addCBResult(data.k_iCallback, &data, sizeof(data));
+                    }
                 }
             }
         }
