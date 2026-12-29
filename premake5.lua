@@ -477,7 +477,7 @@ table_append(common_link_win, deps_link)
 
 local common_link_linux = {
     -- os specific
-    "pthread", "dl",
+    "pthread", "dl", "asound",
 }
 -- add deps to linux
 table_append(common_link_linux, deps_link)

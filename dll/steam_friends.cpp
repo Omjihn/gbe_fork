@@ -1490,17 +1490,17 @@ void Steam_Friends::RunCallbacks()
         now_ms,
         cur_lobby_u64,
         invite_timing,
-        [this](uint64_t sid) { return find_friend(CSteamID(sid)) != NULL; }
+        [this](uint64_t sid) { return find_friend(CSteamID(static_cast<uint64>(sid))) != NULL; }
     );
     for (const auto& pending : due_accepts) {
         if (pending.is_lobby) {
             GameLobbyJoinRequested_t data;
-            data.m_steamIDLobby = CSteamID(pending.lobby_id);
-            data.m_steamIDFriend = CSteamID(pending.sender_id);
+            data.m_steamIDLobby = CSteamID(static_cast<uint64>(pending.lobby_id));
+            data.m_steamIDFriend = CSteamID(static_cast<uint64>(pending.sender_id));
             callbacks->addCBResult(data.k_iCallback, &data, sizeof(data));
         } else {
             GameRichPresenceJoinRequested_t data = {};
-            data.m_steamIDFriend = CSteamID(pending.sender_id);
+            data.m_steamIDFriend = CSteamID(static_cast<uint64>(pending.sender_id));
             strncpy(data.m_rgchConnect, pending.connect_str.c_str(), k_cchMaxRichPresenceValueLength - 1);
             callbacks->addCBResult(data.k_iCallback, &data, sizeof(data));
         }
@@ -1636,7 +1636,7 @@ void Steam_Friends::Callback(Common_Message *msg)
                         osf_steady_now_ms(), sender_id, invite_lobby, local_lobby, osf_read_invite_timing());
                     if (action == osf::AcceptAction::DispatchNow) {
                         GameLobbyJoinRequested_t data;
-                        data.m_steamIDLobby = CSteamID(invite_lobby);
+                        data.m_steamIDLobby = CSteamID(static_cast<uint64>(invite_lobby));
                         data.m_steamIDFriend = CSteamID(sender_id);
                         callbacks->addCBResult(data.k_iCallback, &data, sizeof(data));
                     }

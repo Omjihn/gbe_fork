@@ -1099,7 +1099,7 @@ void Networking::Run()
                     osf_bridge_is_peer_authenticated(src_sid_hint) == 0) {
                     continue;
                 }
-                CSteamID src_csid(claimed_src);
+                CSteamID src_csid(static_cast<uint64>(claimed_src));
                 Connection *wconn = find_connection(src_csid, 0);
                 if (!wconn) {
                     uint32 c_appid = wmsg.has_announce() ? wmsg.announce().appid() : this->appid;
